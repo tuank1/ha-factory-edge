@@ -1,0 +1,8 @@
+{
+  "name": "edge-deployer",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  }
+}

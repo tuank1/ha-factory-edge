@@ -1,0 +1,42 @@
+// Drift manifest: path to sha256 for managed files only. Output never carries contents.
+import { createHash } from 'node:crypto';
+
+function matches(path, pattern) {
+  if (pattern.endsWith('/')) return path.startsWith(pattern);
+  const star = pattern.indexOf('*');
+  if (star === -1) return path === pattern;
+  // `dir/*.ext`: a file directly inside dir.
+  const dir = pattern.slice(0, star);
+  const ext = pattern.slice(star + 1);
+  if (!path.startsWith(dir) || !path.endsWith(ext)) return false;
+  const middle = path.slice(dir.length, path.length - ext.length);
+  return middle.length > 0 && !middle.includes('/');
+}
+
+export function isManaged(path, settings) {
+  if (typeof path !== 'string') return false;
+  const any = (list) => (list ?? []).some((p) => matches(path, p));
+  return any(settings.managed_paths) && !any(settings.deny_paths);
+}
+
+const sha256 = (contents) => createHash('sha256').update(contents).digest('hex');
+
+export function buildManifest({ files, settings }) {
+  const out = {};
+  for (const path of Object.keys(files).sort()) {
+    if (isManaged(path, settings)) out[path] = sha256(files[path]);
+  }
+  return out;
+}
+
+const byString = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+export function diffManifest(stored, live) {
+  const changed = [];
+  const missing = [];
+  for (const path of Object.keys(stored)) {
+    if (!Object.hasOwn(live, path)) missing.push(path);
+    else if (live[path] !== stored[path]) changed.push(path);
+  }
+  return { changed: changed.sort(byString), missing: missing.sort(byString), added: [] };
+}

@@ -1,0 +1,46 @@
+name: Factory edge deployer
+slug: factory_edge
+version: "0.1.3"
+description: Deploys approved Home Assistant config from GitHub Deployments, watches health and rolls back.
+arch:
+  - aarch64
+  - amd64
+startup: application
+boot: auto
+init: false
+hassio_api: true
+hassio_role: homeassistant
+homeassistant_api: true
+map:
+  - homeassistant_config:rw
+options:
+  github_token: ""
+  repo: ""
+  project: ""
+  env: prod
+  source_dir: config/
+  managed_paths: []
+  deny_paths: []
+  watch_minutes: 10
+  signal_minutes: 5
+  poll_seconds: 90
+  deadman_url: ""
+  energy_entities: []
+  check_repairs: false
+schema:
+  github_token: password
+  repo: str
+  project: str
+  env: str
+  source_dir: str
+  managed_paths:
+    - str
+  deny_paths:
+    - str
+  watch_minutes: int(5,60)
+  signal_minutes: int(1,60)
+  poll_seconds: int(60,120)
+  deadman_url: str?
+  energy_entities:
+    - str
+  check_repairs: bool
