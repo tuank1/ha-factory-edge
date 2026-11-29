@@ -222,11 +222,17 @@ export function makeEdgeDeployer({ settings, gh, applier, probe, fs, stateFile, 
     }
 
     const since = clock.now();
+    let lastSeen = { state: 'unreadable', failing: [] };
     const sample = async () => {
       try {
-        return readProbe(await probe(), { since });
+        const result = await probe();
+        const state = readProbe(result, { since });
+        const failing = state === 'unhealthy' ? result.checks.filter((c) => !c.ok).map((c) => c.name) : [];
+        lastSeen = { state, failing };
+        return state;
       } catch (err) {
         log(`probe failed: ${msg(err)}`);
+        lastSeen = { state: 'unreadable', failing: [] };
         return 'unreadable';
       }
     };
@@ -235,6 +241,11 @@ export function makeEdgeDeployer({ settings, gh, applier, probe, fs, stateFile, 
     while ((await sample()) !== 'healthy') {
       const left = deadline - clock.mono();
       if (left <= 0) {
+        log(
+          lastSeen.state === 'unhealthy'
+            ? `probe: unhealthy checks: ${lastSeen.failing.slice(0, 10).map((n) => n.slice(0, 80)).join(', ')}`
+            : 'probe: unreadable',
+        );
         await rollback({ id, sha, to, why: 'no healthy probe after the apply' });
         return null;
       }

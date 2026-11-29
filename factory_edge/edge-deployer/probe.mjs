@@ -1,6 +1,6 @@
 // Reads the result a health probe returned. Anything not clearly well-formed is unreadable.
 
-const NAME = /^[a-z0-9_.-]{1,60}$/;
+const NAME = /^[a-z0-9_.-]{1,300}$/;
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const onlyKeys = (o, keys) => Object.keys(o).every((k) => keys.includes(k));
 
