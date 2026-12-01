@@ -98,26 +98,28 @@ export function makeEdgeDeployer({ settings, gh, applier, probe, fs, stateFile, 
     return null;
   }
 
+  // Returns false when the drift read failed, so the tick pings not-ok.
   async function hourlyDrift() {
-    if (clock.mono() - lastDrift < HOUR) return;
+    if (clock.mono() - lastDrift < HOUR) return true;
     lastDrift = clock.mono();
-    if (!state.manifest || !state.current) return;
+    if (!state.manifest || !state.current) return true;
     let live;
     try {
       live = await applier.readLive(Object.keys(state.manifest));
     } catch (err) {
       log(`drift check failed: ${msg(err)}`);
-      return;
+      return false;
     }
     const d = diffManifest(state.manifest, buildManifest({ files: live, settings }));
     const paths = [...d.changed, ...d.missing].sort();
     const key = paths.length ? paths.join('\n') : null;
-    if (key === (state.driftKey ?? null)) return;
+    if (key === (state.driftKey ?? null)) return true;
     state.driftKey = key;
     await save();
-    if (key === null) return;
+    if (key === null) return true;
     log(`drift in: ${paths.join(', ')}`);
     await say(state.currentId ?? state.lastHandled?.id, { sha: sha7(state.current), status: 'drift' });
+    return true;
   }
 
   // Watch after `deployed`. Returns a newer valid record when one arrives, which ends the watch without `settled`.
@@ -125,7 +127,7 @@ export function makeEdgeDeployer({ settings, gh, applier, probe, fs, stateFile, 
     const interval = settings.probe_seconds * 1000;
     const end = clock.mono() + settings.watch_minutes * MIN;
     const hardEnd = end + settings.watch_minutes * MIN;
-    let last = 'healthy';
+    let last = null;
     let unhealthy = 0;
     let unreadable = 0;
     let polled = clock.mono();
@@ -223,10 +225,16 @@ export function makeEdgeDeployer({ settings, gh, applier, probe, fs, stateFile, 
 
     const since = clock.now();
     let lastSeen = { state: 'unreadable', failing: [] };
+    let lastAt = null;
     const sample = async () => {
       try {
         const result = await probe();
-        const state = readProbe(result, { since });
+        let state = readProbe(result, { since });
+        if (state !== 'unreadable') {
+          const at = Date.parse(result.at);
+          if (lastAt !== null && !(at > lastAt)) state = 'unreadable';
+          else lastAt = at;
+        }
         const failing = state === 'unhealthy' ? result.checks.filter((c) => !c.ok).map((c) => c.name) : [];
         lastSeen = { state, failing };
         return state;
@@ -284,6 +292,7 @@ export function makeEdgeDeployer({ settings, gh, applier, probe, fs, stateFile, 
         ping(false);
         return;
       }
+      let driftOk = true;
       try {
         if (state.inFlight && !state.halted) await recover();
         await flush();
@@ -291,14 +300,14 @@ export function makeEdgeDeployer({ settings, gh, applier, probe, fs, stateFile, 
           const first = await poll();
           let next = first;
           while (next && !state.halted) next = await handle(next);
-          if (!first) await hourlyDrift();
+          if (!first) driftOk = await hourlyDrift();
         }
       } catch (err) {
         log(`tick failed: ${msg(err)}`);
         ping(false);
         return;
       }
-      ping(!state.halted);
+      ping(driftOk && !state.halted);
     },
   };
 }
