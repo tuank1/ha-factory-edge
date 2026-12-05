@@ -2,12 +2,14 @@
 // config check, and reloads only what changed.
 //
 // A rollback point maps repo path to previous text, or null when the file did not exist. The fs has
-// no directory listing, so snapshot() reads the exact managed file names; files under managed
-// folders (packages/) are added to the same point object the first time precheck touches them.
+// no directory listing, so snapshot() reads the exact managed file names, plus every file of the
+// deploy when it is given them; any other file is added to the same point object the first time
+// precheck or apply touches it.
 import { isManaged } from '../../edge-deployer/src/drift.mjs';
 
-// Refused in code whatever the settings say. Relative to the config directory.
-const REFUSED_FILES = ['secrets.yaml'];
+// Refused in code whatever the settings say. Relative to the config directory. File names are
+// refused at any depth.
+const REFUSED_NAMES = ['secrets.yaml'];
 const REFUSED_PREFIXES = ['.storage/', '.cloud/', 'custom_components/', 'home-assistant_v2.db'];
 
 // Reload classes, in reload order. A file counts for a domain when its name is `<name>.yaml`
@@ -39,7 +41,7 @@ export function makeHaApplier({ fs, configDir, sourceDir, settings, supervisor, 
     if (typeof path !== 'string' || !path.startsWith(root)) return null;
     const rest = path.slice(root.length);
     if (rest.split('/').some((s) => s === '' || s === '.' || s === '..')) return null;
-    if (REFUSED_FILES.includes(rest) || REFUSED_PREFIXES.some((p) => rest.startsWith(p))) return null;
+    if (REFUSED_NAMES.includes(basename(rest)) || REFUSED_PREFIXES.some((p) => rest.startsWith(p))) return null;
     return isManaged(path, settings) ? rest : null;
   }
 
@@ -98,12 +100,15 @@ export function makeHaApplier({ fs, configDir, sourceDir, settings, supervisor, 
 
   let current = null; // the last point snapshot() returned
 
-  async function snapshot() {
+  async function snapshot(files) {
     const point = {};
     for (const pattern of settings.managed_paths ?? []) {
       if (pattern.includes('*') || pattern.endsWith('/')) continue;
       const rest = restOf(pattern);
       if (rest !== null) point[pattern] = await read(rest);
+    }
+    for (const [path, rest] of allowed(files)) {
+      if (!Object.hasOwn(point, path)) point[path] = await read(rest);
     }
     current = point;
     return point;
