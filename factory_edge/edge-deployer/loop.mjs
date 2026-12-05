@@ -1,7 +1,7 @@
 // Edge deployer main loop: poll, check the pointer, deploy through an applier, prove health, watch, roll back
 // from local files, report each step as a Deployment status. Every outside-world call is injected.
 import { checkPointer } from './pointer.mjs';
-import { buildManifest, diffManifest, isManaged } from './drift.mjs';
+import { buildManifest, diffManifest, isFolderManaged, isManaged } from './drift.mjs';
 import { readProbe } from './probe.mjs';
 import { validateSettings } from './settings.mjs';
 import { freshState, readState, writeState } from './state.mjs';
@@ -198,10 +198,20 @@ export function makeEdgeDeployer({ settings, gh, applier, probe, fs, stateFile, 
       return null;
     }
 
+    // Files the last deploy put live that the new sha no longer has. Only folder-managed ones are deleted.
+    const gone = Object.keys(state.manifest ?? {}).filter((p) => managed(p) && !Object.hasOwn(files, p));
+    const named = gone.filter((p) => !isFolderManaged(p, settings)).sort();
+    if (named.length > 0) {
+      log(`named file missing at ${s7}: ${named[0]}`);
+      return fail('deploy refused', 'a named managed file is gone');
+    }
+    const removed = gone.sort();
+    if (removed.length > 0) log(`removing ${removed.length} file(s): ${removed.join(', ')}`);
+
     const to = { point: null, sha: state.current, manifest: state.manifest };
     if ('currentId' in state) to.currentId = state.currentId;
     try {
-      to.point = await applier.snapshot(files);
+      to.point = await applier.snapshot(files, removed);
     } catch (err) {
       return fail('snapshot failed', err);
     }
@@ -210,13 +220,13 @@ export function makeEdgeDeployer({ settings, gh, applier, probe, fs, stateFile, 
     await save();
 
     try {
-      await applier.precheck(files);
+      await applier.precheck(files, removed);
     } catch (err) {
       return fail('precheck failed', err);
     }
     await say(id, { sha: s7, status: 'deploying' });
     try {
-      await applier.apply(files, live);
+      await applier.apply(files, live, removed);
     } catch (err) {
       log(`apply failed: ${msg(err)}`);
       await rollback({ id, sha, to, why: 'apply failed' });

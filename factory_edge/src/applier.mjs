@@ -100,7 +100,10 @@ export function makeHaApplier({ fs, configDir, sourceDir, settings, supervisor, 
 
   let current = null; // the last point snapshot() returned
 
-  async function snapshot(files) {
+  // Allowed entries of a list of repo paths, as [repoPath, configRelativePath].
+  const allowedPaths = (paths) => allowed(Object.fromEntries(paths.map((p) => [p, null]))).map(([p, r]) => [p, r]);
+
+  async function snapshot(files, removed = []) {
     const point = {};
     for (const pattern of settings.managed_paths ?? []) {
       if (pattern.includes('*') || pattern.endsWith('/')) continue;
@@ -108,6 +111,9 @@ export function makeHaApplier({ fs, configDir, sourceDir, settings, supervisor, 
       if (rest !== null) point[pattern] = await read(rest);
     }
     for (const [path, rest] of allowed(files)) {
+      if (!Object.hasOwn(point, path)) point[path] = await read(rest);
+    }
+    for (const [path, rest] of allowedPaths(removed)) {
       if (!Object.hasOwn(point, path)) point[path] = await read(rest);
     }
     current = point;
@@ -125,10 +131,17 @@ export function makeHaApplier({ fs, configDir, sourceDir, settings, supervisor, 
 
   // The Supervisor check reads live config, so write the new files, check, and put the old ones
   // back on any failure. Nothing is reloaded or restarted here.
-  async function precheck(files) {
+  async function precheck(files, removed = []) {
     const written = [];
     let ok = false;
     try {
+      for (const [path, rest] of allowedPaths(removed)) {
+        const before = await read(rest);
+        if (current && !Object.hasOwn(current, path)) current[path] = before;
+        if (before === null) continue;
+        await put(rest, null);
+        written.push([rest, before]);
+      }
       for (const [path, rest, text] of allowed(files)) {
         const before = await read(rest);
         if (current && !Object.hasOwn(current, path)) current[path] = before;
@@ -145,8 +158,14 @@ export function makeHaApplier({ fs, configDir, sourceDir, settings, supervisor, 
     if (!ok) throw new Error('config check failed');
   }
 
-  async function apply(files, previous) {
+  async function apply(files, previous, removed = []) {
     const changed = [];
+    for (const [path, rest] of allowedPaths(removed)) {
+      const before = await read(rest);
+      if (current && !Object.hasOwn(current, path)) current[path] = before;
+      if (before !== null) await put(rest, null);
+      if (before !== null || previous?.[path] != null) changed.push(rest);
+    }
     for (const [path, rest, text] of allowed(files)) {
       if (previous?.[path] === text) continue;
       if (current && !Object.hasOwn(current, path)) current[path] = previous?.[path] ?? null;

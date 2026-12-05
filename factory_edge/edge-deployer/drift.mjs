@@ -19,6 +19,12 @@ export function isManaged(path, settings) {
   return any(settings.managed_paths) && !any(settings.deny_paths);
 }
 
+// Managed through a folder or wildcard entry, not only by an exact file name.
+export function isFolderManaged(path, settings) {
+  if (!isManaged(path, settings)) return false;
+  return (settings.managed_paths ?? []).some((p) => (p.endsWith('/') || p.includes('*')) && matches(path, p));
+}
+
 const sha256 = (contents) => createHash('sha256').update(contents).digest('hex');
 
 export function buildManifest({ files, settings }) {
