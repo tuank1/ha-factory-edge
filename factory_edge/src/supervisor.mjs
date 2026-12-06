@@ -3,6 +3,7 @@
 
 const BASE = 'http://supervisor';
 const RELOADABLE = ['automation', 'script', 'scene', 'template'];
+const APP_SLUG = /^[a-z0-9_-]+$/;
 const ENTITY_ID = /^[a-z0-9_]+\.[a-z0-9_]+$/;
 
 export function makeSupervisor({ token, fetch, log = () => {} }) {
@@ -28,6 +29,13 @@ export function makeSupervisor({ token, fetch, log = () => {} }) {
   }
 
   const fail = (method, path, res) => new Error(`supervisor ${method} ${path} failed: ${res.status}`);
+
+  async function read(path) {
+    const res = await call('GET', path);
+    if (!res.ok) throw fail('GET', path, res);
+    const body = await res.json();
+    return body?.data ?? {};
+  }
 
   async function post(path) {
     const res = await call('POST', path);
@@ -72,6 +80,25 @@ export function makeSupervisor({ token, fetch, log = () => {} }) {
       if (!res.ok) throw fail('GET', path, res);
       const body = await res.json();
       return String(body?.state);
+    },
+
+    coreInfo: () => read('/core/info'),
+
+    osInfo: () => read('/os/info'),
+
+    appList: () => read('/addons'),
+
+    async appInfo(slug) {
+      if (typeof slug !== 'string' || !APP_SLUG.test(slug)) throw new Error('invalid app slug');
+      const d = await read(`/addons/${slug}/info`);
+      return {
+        version: d.version,
+        version_latest: d.version_latest,
+        installed: d.installed,
+        state: d.state,
+        boot: d.boot,
+        options: d.options,
+      };
     },
 
     // Home Assistant lists repairs only over its websocket API. A websocket client is a later ticket.
