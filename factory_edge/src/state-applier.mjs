@@ -55,7 +55,10 @@ export function makeStateApplier({ kinds, fs, recordFile, log = () => {} }) {
     } catch {
       throw new Error('state record unreadable: ' + recordFile);
     }
-    return record !== null && typeof record === 'object' && !Array.isArray(record) ? record : {};
+    if (record === null || typeof record !== 'object' || Array.isArray(record)) {
+      throw new Error('state record unreadable: ' + recordFile);
+    }
+    return record;
   }
 
   async function writeRecord(record) {
@@ -76,18 +79,22 @@ export function makeStateApplier({ kinds, fs, recordFile, log = () => {} }) {
   async function precheck(files) {
     const keys = parse(onlyState(files));
     // A live helper always has a name and a live dashboard a title; the lovelace dashboard has a config.
+    // A dashboard whose files declare a config must also have one live.
     const probes = new Map();
+    const addProbe = (name, k, field) => {
+      if (!probes.has(name)) probes.set(name, { key: k.key + '#probe:' + field, kind: k.kind, id: k.id, field, label: k.kind + ' ' + k.id });
+    };
     for (const k of keys) {
       if (k.kind === 'energy') continue;
-      const id = k.kind + ' ' + k.id;
-      if (probes.has(id)) continue;
-      const field = k.kind === 'helper' ? 'name' : k.id === 'lovelace' ? 'config' : 'title';
-      probes.set(id, { key: k.key + '#probe', kind: k.kind, id: k.id, field });
+      addProbe(k.kind + ' ' + k.id, k, k.kind === 'helper' ? 'name' : k.id === 'lovelace' ? 'config' : 'title');
+      if (k.kind === 'dashboard' && k.id !== 'lovelace' && k.field === 'config') {
+        addProbe(k.kind + ' ' + k.id + ' config', k, 'config');
+      }
     }
     if (probes.size > 0) {
       const live = await kinds.readLive([...probes.values()]);
-      for (const [id, probe] of probes) {
-        if (live[probe.key] === undefined) throw new Error('not live: ' + id);
+      for (const probe of probes.values()) {
+        if (live[probe.key] === undefined) throw new Error('not live: ' + probe.label);
       }
     }
     log('state precheck passed for ' + keys.length + ' keys');
@@ -99,8 +106,8 @@ export function makeStateApplier({ kinds, fs, recordFile, log = () => {} }) {
     const keys = parse(stateFiles);
     const live = await kinds.readLive(keys);
     const changed = changedKeys(keys, live);
-    await kinds.write(changed);
     const record = await readRecord();
+    await kinds.write(changed);
     Object.assign(record, stateFiles);
     for (const path of removed || []) {
       if (isStatePath(path)) delete record[path];
@@ -112,7 +119,12 @@ export function makeStateApplier({ kinds, fs, recordFile, log = () => {} }) {
 
   async function restore(point) {
     const keys = point.keys.filter((k) => Object.hasOwn(point.live, k.key));
-    const current = await kinds.readLive(keys);
+    const unset = point.keys.filter((k) => !Object.hasOwn(point.live, k.key));
+    const current = await kinds.readLive([...keys, ...unset]);
+    // Layer 2 only updates, so a field that was absent at snapshot cannot be unset; say so, never the value.
+    for (const k of unset) {
+      if (current[k.key] !== undefined) log('state restore cannot unset ' + k.kind + ' ' + k.id + ' ' + k.field);
+    }
     const back = keys
       .filter((k) => !sameValue(current[k.key], point.live[k.key]))
       .map((k) => ({ ...k, value: point.live[k.key] }));
