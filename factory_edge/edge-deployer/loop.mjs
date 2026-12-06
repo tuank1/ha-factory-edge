@@ -13,6 +13,14 @@ const msg = (e) => String(e?.message ?? e).slice(0, 200);
 const sha7 = (s) => (typeof s === 'string' && /^[0-9a-f]{7}/.test(s) ? s.slice(0, 7) : '0000000');
 const stamp = (d) => (typeof d?.created_at === 'string' ? Date.parse(d.created_at) : NaN);
 
+const isSystemPath = (p) => p.startsWith('system/');
+
+// A path under system/ and another managed path are added, changed or removed between two manifests.
+function isMixed(before, after) {
+  const paths = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((p) => before[p] !== after[p]);
+  return paths.some(isSystemPath) && paths.some((p) => !isSystemPath(p));
+}
+
 export function makeEdgeDeployer({ settings, gh, applier, probe, fs, stateFile, clock, sleep, ping, log }) {
   const env = `${settings.project}/${settings.env}`;
   const owner = String(settings.repo).split('/')[0];
@@ -181,6 +189,12 @@ export function makeEdgeDeployer({ settings, gh, applier, probe, fs, stateFile, 
       files = Object.fromEntries(Object.entries(await gh.fetchFiles(sha, managed)).filter(([p]) => managed(p)));
     } catch (err) {
       return fail('fetch failed', err);
+    }
+
+    // Rule 7: one kind per deploy. Only with a stored manifest, since a first deploy has nothing to compare with.
+    if (state.manifest && isMixed(state.manifest, buildManifest({ files, settings }))) {
+      await say(id, { sha: s7, status: 'refused', rule: 7 });
+      return null;
     }
 
     // Drift: against the stored manifest, or on a first deploy against the files at the sha.

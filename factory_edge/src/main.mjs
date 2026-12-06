@@ -12,10 +12,12 @@ import { makeLayeredApplier } from './layers.mjs';
 import { makeStateApplier } from './state-applier.mjs';
 import { makeStateKinds } from './state-kinds.mjs';
 import { makeSupervisor } from './supervisor.mjs';
+import { makeSystemApplier } from './system-applier.mjs';
 
 const OPTIONS_FILE = '/data/options.json';
 const STATE_FILE = '/data/edge-state.json';
 const STATE_RECORD_FILE = '/data/ha-state-record.json';
+const SYSTEM_RECORD_FILE = '/data/ha-system-record.json';
 const CONFIG_DIR = '/homeassistant';
 const FIELD = /^[a-z_]+/;
 
@@ -73,7 +75,8 @@ export function buildDeployer({ options, env, fetch, fs, clock, WebSocket, log =
   const ws = makeHaWs({ WebSocket, token: supervisorToken, log });
   const kinds = makeStateKinds({ ws, log });
   const stateApplier = makeStateApplier({ kinds, fs, recordFile: STATE_RECORD_FILE, log });
-  const applier = makeLayeredApplier({ files: fileApplier, state: stateApplier });
+  const systemApplier = makeSystemApplier({ supervisor, fs, recordFile: SYSTEM_RECORD_FILE, log });
+  const applier = makeLayeredApplier({ files: fileApplier, state: stateApplier, system: systemApplier });
   const probe = makeHaProbe({ supervisor, settings, clock });
 
   const ping = (ok) => {
