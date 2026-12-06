@@ -48,6 +48,13 @@ export function makeLayeredApplier({ files: layer1, state: layer2 }) {
   }
 
   async function restore(point) {
+    // A point saved by app 0.1.11 or earlier is the flat layer 1 map itself.
+    const legacy = point !== null && typeof point === 'object' && !Array.isArray(point)
+      && !Object.hasOwn(point, 'files') && !Object.hasOwn(point, 'state');
+    if (legacy) {
+      await layer1.restore(point);
+      return;
+    }
     let first = null;
     try {
       await layer1.restore(point.files);
