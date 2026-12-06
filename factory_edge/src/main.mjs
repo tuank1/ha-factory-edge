@@ -6,11 +6,16 @@ import { makeEdgeGitHub } from '../../edge-deployer/src/github.mjs';
 import { makeEdgeDeployer } from '../../edge-deployer/src/loop.mjs';
 import { validateSettings, withDefaults } from '../../edge-deployer/src/settings.mjs';
 import { makeHaApplier } from './applier.mjs';
+import { makeHaWs } from './ha-ws.mjs';
 import { makeHaProbe } from './health.mjs';
+import { makeLayeredApplier } from './layers.mjs';
+import { makeStateApplier } from './state-applier.mjs';
+import { makeStateKinds } from './state-kinds.mjs';
 import { makeSupervisor } from './supervisor.mjs';
 
 const OPTIONS_FILE = '/data/options.json';
 const STATE_FILE = '/data/edge-state.json';
+const STATE_RECORD_FILE = '/data/ha-state-record.json';
 const CONFIG_DIR = '/homeassistant';
 const FIELD = /^[a-z_]+/;
 
@@ -42,7 +47,7 @@ function settingsFrom(options) {
   return withDefaults(s);
 }
 
-export function buildDeployer({ options, env, fetch, fs, clock, log = () => {} }) {
+export function buildDeployer({ options, env, fetch, fs, clock, WebSocket, log = () => {} }) {
   const settings = settingsFrom(options ?? {});
   const errors = validateSettings(settings);
   if (errors.length > 0) {
@@ -63,7 +68,12 @@ export function buildDeployer({ options, env, fetch, fs, clock, log = () => {} }
 
   const gh = makeEdgeGitHub({ token: options.github_token, repo: settings.repo, fetch, sleep: clock.sleep, log });
   const supervisor = makeSupervisor({ token: supervisorToken, fetch, log });
-  const applier = makeHaApplier({ fs, configDir: CONFIG_DIR, sourceDir: settings.source_dir, settings, supervisor, log });
+  const fileApplier = makeHaApplier({ fs, configDir: CONFIG_DIR, sourceDir: settings.source_dir, settings, supervisor, log });
+  // The ws client connects on its first call, so nothing opens until a state/ file is deployed.
+  const ws = makeHaWs({ WebSocket, token: supervisorToken, log });
+  const kinds = makeStateKinds({ ws, log });
+  const stateApplier = makeStateApplier({ kinds, fs, recordFile: STATE_RECORD_FILE, log });
+  const applier = makeLayeredApplier({ files: fileApplier, state: stateApplier });
   const probe = makeHaProbe({ supervisor, settings, clock });
 
   const ping = (ok) => {
@@ -105,7 +115,7 @@ async function run() {
   let deployer;
   let settings;
   try {
-    ({ deployer, settings } = buildDeployer({ options, env: process.env, fetch: globalThis.fetch, fs: nodeFs, clock: realClock, log }));
+    ({ deployer, settings } = buildDeployer({ options, env: process.env, fetch: globalThis.fetch, fs: nodeFs, clock: realClock, WebSocket: globalThis.WebSocket, log }));
   } catch (err) {
     log(String(err?.message ?? err).slice(0, 200));
     process.exit(1);

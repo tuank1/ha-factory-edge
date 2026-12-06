@@ -186,7 +186,7 @@ export function makeEdgeDeployer({ settings, gh, applier, probe, fs, stateFile, 
     // Drift: against the stored manifest, or on a first deploy against the files at the sha.
     const known = state.manifest ?? buildManifest({ files, settings });
     try {
-      live = await applier.readLive(Object.keys(known));
+      live = await applier.readLive(Object.keys(known), files);
     } catch (err) {
       return fail('reading live files failed', err);
     }
