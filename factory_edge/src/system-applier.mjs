@@ -1,6 +1,6 @@
 // Layer 3 applier: the same five methods as the other appliers, for declared system state (system/ files).
-// App options and boot are deployed behind a partial backup that is restored on failure. Core, OS, app version and
-// HACS differences are still refused. Nothing is ever removed. Logs and errors name kinds and ids, never a declared or live value.
+// App versions (to the store's latest only), options and boot are deployed behind a partial backup that is restored
+// on failure. Core, OS and HACS differences are still refused. Apps are never installed or uninstalled. Nothing is ever removed. Logs and errors name kinds and ids, never a declared or live value.
 import { diffSystem, parseSystem } from './system.mjs';
 
 const SYSTEM_PREFIX = 'system/';
@@ -81,7 +81,7 @@ export function makeSystemApplier({ supervisor, fs, recordFile, sleep = async ()
       for (const slug of slugs) {
         if (!listed.has(slug)) continue;
         const info = await supervisor.appInfo(slug);
-        live.apps[slug] = { version: info.version, boot: info.boot, options: info.options, state: info.state };
+        live.apps[slug] = { version: info.version, version_latest: info.version_latest, boot: info.boot, options: info.options, state: info.state };
         if ('version' in declared.apps[slug] && !nonEmpty(info.version)) incomplete.push({ kind: 'app', id: slug });
       }
     }
@@ -114,14 +114,14 @@ export function makeSystemApplier({ supervisor, fs, recordFile, sleep = async ()
     if (plan.notLive.length > 0) {
       return { problems: plan.notLive.map((e) => `not live: ${e.kind} ${e.id}`) };
     }
-    // Only app options and boot are deployable so far.
-    const refused = [];
-    if (plan.core !== null) refused.push({ kind: 'core', id: 'core' });
-    if (plan.os !== null) refused.push({ kind: 'os', id: 'os' });
-    for (const a of plan.apps) if ('version' in a) refused.push({ kind: 'app', id: a.slug });
-    if (refused.length > 0) {
-      return { problems: refused.map((e) => `system change not enabled yet: ${e.kind} ${e.id}`) };
+    // Only app version, options and boot are deployable so far. The Supervisor updates an app to its latest version only.
+    const problems = [];
+    if (plan.core !== null) problems.push('system change not enabled yet: core core');
+    if (plan.os !== null) problems.push('system change not enabled yet: os os');
+    for (const a of plan.apps) {
+      if ('version' in a && a.version !== live.apps[a.slug].version_latest) problems.push('version not available: app ' + a.slug);
     }
+    if (problems.length > 0) return { problems };
     return { problems: [], declared, live, plan };
   }
 
@@ -134,6 +134,7 @@ export function makeSystemApplier({ supervisor, fs, recordFile, sleep = async ()
   }
 
   async function snapshot(files, removed, meta) {
+    backedUp = null;
     const record = await readRecord();
     const point = { record, backup: null };
     const system = onlySystem(files);
@@ -142,7 +143,8 @@ export function makeSystemApplier({ supervisor, fs, recordFile, sleep = async ()
     if (result.problems.length > 0 || result.plan.apps.length === 0) return point;
     const apps = result.plan.apps.map((a) => a.slug).sort(byCode);
     const homeassistant = result.plan.core !== null || result.plan.hacs.length > 0;
-    const sha = typeof meta?.sha === 'string' ? meta.sha : '';
+    const sha = meta?.sha;
+    if (typeof sha !== 'string' || sha.length !== 40) throw new Error('system backup needs the deploy sha');
     const backup = await supervisor.backupPartial({ name: 'factory-' + sha.slice(0, 7), apps, homeassistant });
     log('system backup taken: ' + backup);
     backedUp = new Set(apps);
@@ -177,9 +179,10 @@ export function makeSystemApplier({ supervisor, fs, recordFile, sleep = async ()
       return fail(unprotected.map((a) => 'system app not in backup: ' + a.slug), 'system app not in backup: ' + unprotected[0].slug);
     }
     const mustBeBack = [];
-    for (const entry of plan.apps) {
+    for (const entry of [...plan.apps].sort((a, b) => byCode(a.slug, b.slug))) {
       const { slug } = entry;
       const wasStarted = live.apps[slug].state === 'started';
+      if ('version' in entry) await supervisor.updateApp(slug);
       if (entry.options !== undefined) {
         await supervisor.setAppOptions(slug, declared.apps[slug].options);
         if (wasStarted) {

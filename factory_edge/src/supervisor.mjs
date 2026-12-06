@@ -121,6 +121,10 @@ export function makeSupervisor({ token, fetch, log = () => {} }) {
       await post(`/backups/${slug}/restore/partial`, { addons: sortedSlugs(apps), homeassistant: homeassistant === true });
     },
 
+    async updateApp(slug) {
+      await post(`/addons/${checkSlug(slug)}/update`);
+    },
+
     async restartApp(slug) {
       await post(`/addons/${checkSlug(slug)}/restart`);
     },
