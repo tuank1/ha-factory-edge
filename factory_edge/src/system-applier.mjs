@@ -1,18 +1,23 @@
 // Layer 3 applier: the same five methods as the other appliers, for declared system state (system/ files).
-// This step only proves a no-op: every declared value must already equal live. Any difference is refused.
-// Nothing is ever removed. Logs and errors name kinds and ids, never a declared or live value.
+// App options and boot are deployed behind a partial backup that is restored on failure. Core, OS, app version and
+// HACS differences are still refused. Nothing is ever removed. Logs and errors name kinds and ids, never a declared or live value.
 import { diffSystem, parseSystem } from './system.mjs';
 
 const SYSTEM_PREFIX = 'system/';
 const VERSIONS = 'system/versions.yaml';
 const HACS = 'system/hacs.yaml';
+const POLL_MS = 10_000;
+const WAIT_MS = 180_000;
 
 const isSystemPath = (path) => typeof path === 'string' && path.startsWith(SYSTEM_PREFIX);
 const nonEmpty = (v) => typeof v === 'string' && v !== '';
 const byCode = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const byKindId = (a, b) => byCode(a.kind, b.kind) || byCode(a.id, b.id);
 
-export function makeSystemApplier({ supervisor, fs, recordFile, log = () => {} }) {
+export function makeSystemApplier({ supervisor, fs, recordFile, sleep = async () => {}, log = () => {} }) {
+  // The apps covered by the backup taken for this deploy; apply writes no other app.
+  let backedUp = null;
+
   function onlySystem(files) {
     const out = {};
     for (const path of Object.keys(files || {})) {
@@ -76,52 +81,72 @@ export function makeSystemApplier({ supervisor, fs, recordFile, log = () => {} }
       for (const slug of slugs) {
         if (!listed.has(slug)) continue;
         const info = await supervisor.appInfo(slug);
-        live.apps[slug] = { version: info.version, boot: info.boot, options: info.options };
+        live.apps[slug] = { version: info.version, boot: info.boot, options: info.options, state: info.state };
         if ('version' in declared.apps[slug] && !nonEmpty(info.version)) incomplete.push({ kind: 'app', id: slug });
       }
     }
     return { live, incomplete };
   }
 
-  // Throws unless every declared value equals live. No Supervisor write is made on any path.
-  async function check(files) {
+  // Decides what the declared files need and makes no write. `problems` are log lines; the plan is usable only without them.
+  async function evaluate(files) {
     let declared;
     try {
       declared = parseSystem({ versions: files[VERSIONS] ?? null, hacs: files[HACS] ?? null });
     } catch (err) {
-      return fail(['system check: ' + err.message], 'system check failed');
+      return { problems: ['system check: ' + err.message] };
     }
     // The deployer never manages itself: diffSystem decides which slugs those are.
     const selves = diffSystem({ apps: declared.apps }, { apps: {} }).refused;
     if (selves.length > 0) {
-      return fail(['the deployer never manages itself: ' + selves.map((s) => s.id).join(', ')], 'system check failed');
+      return { problems: ['the deployer never manages itself: ' + selves.map((s) => s.id).join(', ')] };
     }
     // No HACS read exists yet, so any declared HACS entry is refused without one.
     const repos = Object.keys(declared.hacs).sort(byCode);
     if (repos.length > 0) {
-      return fail(repos.map((repo) => 'system change not enabled yet: hacs ' + repo), 'system check failed');
+      return { problems: repos.map((repo) => 'system change not enabled yet: hacs ' + repo) };
     }
     const { live, incomplete } = await readLive(declared);
     if (incomplete.length > 0) {
-      return fail(incomplete.sort(byKindId).map((e) => `live read incomplete: ${e.kind} ${e.id}`), 'system check failed');
+      return { problems: incomplete.sort(byKindId).map((e) => `live read incomplete: ${e.kind} ${e.id}`) };
     }
     const plan = diffSystem(declared, live);
     if (plan.notLive.length > 0) {
-      return fail(plan.notLive.map((e) => `not live: ${e.kind} ${e.id}`), 'system check failed');
+      return { problems: plan.notLive.map((e) => `not live: ${e.kind} ${e.id}`) };
     }
-    const changes = [];
-    if (plan.core !== null) changes.push({ kind: 'core', id: 'core' });
-    if (plan.os !== null) changes.push({ kind: 'os', id: 'os' });
-    for (const a of plan.apps) changes.push({ kind: 'app', id: a.slug });
-    if (changes.length > 0) {
-      return fail(changes.map((e) => `system change not enabled yet: ${e.kind} ${e.id}`), 'system check failed');
+    // Only app options and boot are deployable so far.
+    const refused = [];
+    if (plan.core !== null) refused.push({ kind: 'core', id: 'core' });
+    if (plan.os !== null) refused.push({ kind: 'os', id: 'os' });
+    for (const a of plan.apps) if ('version' in a) refused.push({ kind: 'app', id: a.slug });
+    if (refused.length > 0) {
+      return { problems: refused.map((e) => `system change not enabled yet: ${e.kind} ${e.id}`) };
     }
-    log('system check passed: nothing to change');
-    return undefined;
+    return { problems: [], declared, live, plan };
   }
 
-  async function snapshot() {
-    return { record: await readRecord() };
+  // Throws unless every declared value is deployable. No Supervisor write is made.
+  async function check(files) {
+    const result = await evaluate(files);
+    if (result.problems.length > 0) return fail(result.problems, 'system check failed');
+    if (result.plan.apps.length === 0) log('system check passed: nothing to change');
+    return result;
+  }
+
+  async function snapshot(files, removed, meta) {
+    const record = await readRecord();
+    const point = { record, backup: null };
+    const system = onlySystem(files);
+    if (await unchanged(system, removed)) return point;
+    const result = await evaluate(system);
+    if (result.problems.length > 0 || result.plan.apps.length === 0) return point;
+    const apps = result.plan.apps.map((a) => a.slug).sort(byCode);
+    const homeassistant = result.plan.core !== null || result.plan.hacs.length > 0;
+    const sha = typeof meta?.sha === 'string' ? meta.sha : '';
+    const backup = await supervisor.backupPartial({ name: 'factory-' + sha.slice(0, 7), apps, homeassistant });
+    log('system backup taken: ' + backup);
+    backedUp = new Set(apps);
+    return { record, backup, apps, homeassistant };
   }
 
   async function precheck(files, removed) {
@@ -130,10 +155,42 @@ export function makeSystemApplier({ supervisor, fs, recordFile, log = () => {} }
     await check(system);
   }
 
+  // Waits until every app in `slugs` reports started: polls every 10 seconds, for up to 3 minutes.
+  async function waitStarted(slugs) {
+    let pending = slugs;
+    for (let waited = 0; ; waited += POLL_MS) {
+      const next = [];
+      for (const slug of pending) if ((await supervisor.appInfo(slug)).state !== 'started') next.push(slug);
+      pending = next;
+      if (pending.length === 0) return;
+      if (waited >= WAIT_MS) return fail(pending.map((slug) => 'app not started: ' + slug), 'app not started: ' + pending[0]);
+      await sleep(POLL_MS);
+    }
+  }
+
   async function apply(files, previous, removed) {
     const system = onlySystem(files);
     if (await unchanged(system, removed)) return;
-    await check(system);
+    const { declared, live, plan } = await check(system);
+    const unprotected = plan.apps.filter((a) => backedUp === null || !backedUp.has(a.slug));
+    if (unprotected.length > 0) {
+      return fail(unprotected.map((a) => 'system app not in backup: ' + a.slug), 'system app not in backup: ' + unprotected[0].slug);
+    }
+    const mustBeBack = [];
+    for (const entry of plan.apps) {
+      const { slug } = entry;
+      const wasStarted = live.apps[slug].state === 'started';
+      if (entry.options !== undefined) {
+        await supervisor.setAppOptions(slug, declared.apps[slug].options);
+        if (wasStarted) {
+          await supervisor.restartApp(slug);
+          log('system app restarted: ' + slug);
+        }
+      }
+      if (entry.boot !== undefined) await supervisor.setAppBoot(slug, entry.boot);
+      if (wasStarted) mustBeBack.push(slug);
+    }
+    await waitStarted(mustBeBack);
     const record = await readRecord();
     Object.assign(record, system);
     for (const path of removed || []) if (isSystemPath(path)) delete record[path];
@@ -142,6 +199,10 @@ export function makeSystemApplier({ supervisor, fs, recordFile, log = () => {} }
 
   async function restore(point) {
     await writeRecord(point.record);
+    if (point.backup) {
+      await supervisor.restorePartial(point.backup, { apps: point.apps, homeassistant: point.homeassistant });
+      log('system backup restored: ' + point.backup);
+    }
   }
 
   // The last deployed text, else the declared one: this layer has no live copy of a file to compare.

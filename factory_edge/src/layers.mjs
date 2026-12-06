@@ -32,12 +32,12 @@ export function makeLayeredApplier({ files: layer1, state: layer2, system: layer
     return { f, p, r, involved: f.hasState || r.state.length > 0, systemInvolved: f.hasSystem || r.system.length > 0 };
   }
 
-  async function snapshot(files, removed) {
+  async function snapshot(files, removed, meta) {
     const { f, r, involved, systemInvolved } = route(files, undefined, removed);
     const one = await layer1.snapshot(f.other, r.other);
     const two = involved ? await layer2.snapshot(f.state, r.state) : null;
     if (layer3 === undefined) return { files: one, state: two };
-    const three = systemInvolved ? await layer3.snapshot(f.system, r.system) : null;
+    const three = systemInvolved ? await layer3.snapshot(f.system, r.system, { sha: meta?.sha }) : null;
     return { files: one, state: two, system: three };
   }
 

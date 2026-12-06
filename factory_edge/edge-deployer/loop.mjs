@@ -225,7 +225,7 @@ export function makeEdgeDeployer({ settings, gh, applier, probe, fs, stateFile, 
     const to = { point: null, sha: state.current, manifest: state.manifest };
     if ('currentId' in state) to.currentId = state.currentId;
     try {
-      to.point = await applier.snapshot(files, removed);
+      to.point = await applier.snapshot(files, removed, { sha });
     } catch (err) {
       return fail('snapshot failed', err);
     }

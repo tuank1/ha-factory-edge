@@ -12,13 +12,13 @@ export function makeSupervisor({ token, fetch, log = () => {} }) {
   const scrub = (text) => String(text).split(token).join('[redacted]');
   const say = (line) => log(scrub(line));
 
-  async function call(method, path) {
+  async function call(method, path, body = {}) {
     let res;
     try {
       res = await fetch(BASE + path, {
         method,
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        ...(method === 'POST' ? { body: '{}' } : {}),
+        ...(method === 'POST' ? { body: JSON.stringify(body) } : {}),
       });
     } catch {
       say(`supervisor ${method} ${path} unreachable`);
@@ -37,10 +37,17 @@ export function makeSupervisor({ token, fetch, log = () => {} }) {
     return body?.data ?? {};
   }
 
-  async function post(path) {
-    const res = await call('POST', path);
+  async function post(path, body) {
+    const res = await call('POST', path, body);
     if (!res.ok) throw fail('POST', path, res);
+    return res;
   }
+
+  const checkSlug = (slug) => {
+    if (typeof slug !== 'string' || !APP_SLUG.test(slug)) throw new Error('invalid app slug');
+    return slug;
+  };
+  const sortedSlugs = (apps) => (Array.isArray(apps) ? apps : []).map(checkSlug).sort();
 
   return {
     async checkConfig() {
@@ -99,6 +106,31 @@ export function makeSupervisor({ token, fetch, log = () => {} }) {
         boot: d.boot,
         options: d.options,
       };
+    },
+
+    async backupPartial({ name, apps, homeassistant }) {
+      const res = await post('/backups/new/partial', { name, addons: sortedSlugs(apps), homeassistant: homeassistant === true });
+      const body = await res.json().catch(() => null);
+      const slug = body?.data?.slug;
+      if (typeof slug !== 'string' || !APP_SLUG.test(slug)) throw new Error('supervisor POST /backups/new/partial returned no backup slug');
+      return slug;
+    },
+
+    async restorePartial(slug, { apps, homeassistant }) {
+      checkSlug(slug);
+      await post(`/backups/${slug}/restore/partial`, { addons: sortedSlugs(apps), homeassistant: homeassistant === true });
+    },
+
+    async restartApp(slug) {
+      await post(`/addons/${checkSlug(slug)}/restart`);
+    },
+
+    async setAppOptions(slug, options) {
+      await post(`/addons/${checkSlug(slug)}/options`, { options });
+    },
+
+    async setAppBoot(slug, boot) {
+      await post(`/addons/${checkSlug(slug)}/options`, { boot });
     },
 
     // Home Assistant lists repairs only over its websocket API. A websocket client is a later ticket.
