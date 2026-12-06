@@ -1,6 +1,6 @@
 // Layer 3 applier: the same five methods as the other appliers, for declared system state (system/ files).
 // App versions (to the store's latest only), options and boot are deployed behind a partial backup that is restored
-// on failure. Core versions are updated after the apps. OS and HACS differences are still refused. Apps are never installed or uninstalled. Nothing is ever removed. Logs and errors name kinds and ids, never a declared or live value.
+// on failure. Marketplace (HACS) versions are installed after the apps, then Core versions. OS differences are still refused. Apps are never installed or uninstalled. Nothing is ever removed. Logs and errors name kinds and ids, never a declared or live value.
 import { diffSystem, parseSystem } from './system.mjs';
 
 const SYSTEM_PREFIX = 'system/';
@@ -10,6 +10,7 @@ const POLL_MS = 10_000;
 const WAIT_MS = 180_000;
 const CORE_WAIT_MS = 20 * 60_000;
 const APP_WAIT_MS = 10 * 60_000;
+const HACS_WAIT_MS = 10 * 60_000;
 const CORE_START_MINUTES = 20;
 
 const isSystemPath = (path) => typeof path === 'string' && path.startsWith(SYSTEM_PREFIX);
@@ -17,7 +18,7 @@ const nonEmpty = (v) => typeof v === 'string' && v !== '';
 const byCode = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const byKindId = (a, b) => byCode(a.kind, b.kind) || byCode(a.id, b.id);
 
-export function makeSystemApplier({ supervisor, fs, recordFile, sleep = async () => {}, mono = null, log = () => {} }) {
+export function makeSystemApplier({ supervisor, fs, recordFile, marketplace, sleep = async () => {}, mono = null, log = () => {} }) {
   // The apps covered by the backup taken for this deploy; apply writes no other app.
   let backedUp = null;
 
@@ -70,6 +71,21 @@ export function makeSystemApplier({ supervisor, fs, recordFile, sleep = async ()
   async function readLive(declared) {
     const live = { core: undefined, os: undefined, apps: {} };
     const incomplete = [];
+    const repos = Object.keys(declared.hacs);
+    if (repos.length > 0) {
+      try {
+        const rows = await marketplace.list();
+        live.hacs = {};
+        live.hacsRows = {};
+        for (const row of rows) {
+          live.hacs[row.full_name] = row.installed_version;
+          live.hacsRows[row.full_name] = row;
+        }
+      } catch {
+        for (const repo of repos) incomplete.push({ kind: 'hacs', id: repo });
+        return { live, incomplete };
+      }
+    }
     if (declared.core != null) {
       live.core = (await supervisor.coreInfo()).version;
       if (!nonEmpty(live.core)) incomplete.push({ kind: 'core', id: 'core' });
@@ -104,11 +120,6 @@ export function makeSystemApplier({ supervisor, fs, recordFile, sleep = async ()
     if (selves.length > 0) {
       return { problems: ['the deployer never manages itself: ' + selves.map((s) => s.id).join(', ')] };
     }
-    // No HACS read exists yet, so any declared HACS entry is refused without one.
-    const repos = Object.keys(declared.hacs).sort(byCode);
-    if (repos.length > 0) {
-      return { problems: repos.map((repo) => 'system change not enabled yet: hacs ' + repo) };
-    }
     const { live, incomplete } = await readLive(declared);
     if (incomplete.length > 0) {
       return { problems: incomplete.sort(byKindId).map((e) => `live read incomplete: ${e.kind} ${e.id}`) };
@@ -117,11 +128,20 @@ export function makeSystemApplier({ supervisor, fs, recordFile, sleep = async ()
     if (plan.notLive.length > 0) {
       return { problems: plan.notLive.map((e) => `not live: ${e.kind} ${e.id}`) };
     }
-    // Only app version, options, boot and Core version are deployable so far. The Supervisor updates an app to its latest version only.
+    // Only app version, options, boot, Core version and Marketplace (HACS) versions are deployable so far. The Supervisor updates an app to its latest version only.
     const problems = [];
     if (plan.os !== null) problems.push('system change not enabled yet: os os');
     for (const a of plan.apps) {
       if ('version' in a && a.version !== live.apps[a.slug].version_latest) problems.push('version not available: app ' + a.slug);
+    }
+    if (plan.hacs.length > 0) {
+      let accepted = false;
+      try {
+        accepted = (await marketplace.info())?.warning_accepted === true;
+      } catch {
+        accepted = false;
+      }
+      if (!accepted) problems.push('hacs needs the Marketplace warning accepted');
     }
     if (problems.length > 0) return { problems };
     return { problems: [], declared, live, plan };
@@ -131,7 +151,7 @@ export function makeSystemApplier({ supervisor, fs, recordFile, sleep = async ()
   async function check(files) {
     const result = await evaluate(files);
     if (result.problems.length > 0) return fail(result.problems, 'system check failed');
-    if (result.plan.apps.length === 0 && result.plan.core === null) log('system check passed: nothing to change');
+    if (result.plan.apps.length === 0 && result.plan.core === null && result.plan.hacs.length === 0) log('system check passed: nothing to change');
     return result;
   }
 
@@ -142,7 +162,7 @@ export function makeSystemApplier({ supervisor, fs, recordFile, sleep = async ()
     const system = onlySystem(files);
     if (await unchanged(system, removed)) return point;
     const result = await evaluate(system);
-    if (result.problems.length > 0 || (result.plan.apps.length === 0 && result.plan.core === null)) return point;
+    if (result.problems.length > 0 || (result.plan.apps.length === 0 && result.plan.core === null && result.plan.hacs.length === 0)) return point;
     const apps = result.plan.apps.map((a) => a.slug).sort(byCode);
     const homeassistant = result.plan.core !== null || result.plan.hacs.length > 0;
     const sha = meta?.sha;
@@ -188,6 +208,25 @@ export function makeSystemApplier({ supervisor, fs, recordFile, sleep = async ()
     }
   }
 
+  // Installs each planned repository's declared version, then restarts Core once when the Marketplace reports pending-restart.
+  async function installHacs(declared, live, plan) {
+    const repos = plan.hacs.map((h) => h.repo).sort(byCode);
+    for (const repo of repos) {
+      const want = declared.hacs[repo];
+      const start = mono ? mono() : 0;
+      const sent = await marketplace.install(live.hacsRows[repo].id, want);
+      if (sent?.answered === false) {
+        const read = async () => (await marketplace.list()).find((r) => r.full_name === repo)?.installed_version;
+        await waitVersion(read, want, HACS_WAIT_MS, 'hacs not updated: ' + repo, start);
+      }
+    }
+    const rows = await marketplace.list();
+    const after = (repo) => rows.find((r) => r.full_name === repo);
+    const stale = repos.find((repo) => after(repo)?.installed_version !== declared.hacs[repo]);
+    if (stale !== undefined) return fail(['hacs not updated: ' + stale], 'hacs not updated: ' + stale);
+    if (repos.some((repo) => after(repo).status === 'pending-restart')) await supervisor.restartCore();
+  }
+
   async function apply(files, previous, removed) {
     const system = onlySystem(files);
     if (await unchanged(system, removed)) return;
@@ -218,6 +257,7 @@ export function makeSystemApplier({ supervisor, fs, recordFile, sleep = async ()
       if (wasStarted) mustBeBack.push(slug);
     }
     await waitStarted(mustBeBack);
+    if (plan.hacs.length > 0) await installHacs(declared, live, plan);
     if (plan.core !== null) {
       const want = declared.core;
       const start = mono ? mono() : 0;
