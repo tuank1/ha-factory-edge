@@ -1,6 +1,6 @@
 // Layer 3 applier: the same five methods as the other appliers, for declared system state (system/ files).
 // App versions (to the store's latest only), options and boot are deployed behind a partial backup that is restored
-// on failure. Core, OS and HACS differences are still refused. Apps are never installed or uninstalled. Nothing is ever removed. Logs and errors name kinds and ids, never a declared or live value.
+// on failure. Core versions are updated after the apps. OS and HACS differences are still refused. Apps are never installed or uninstalled. Nothing is ever removed. Logs and errors name kinds and ids, never a declared or live value.
 import { diffSystem, parseSystem } from './system.mjs';
 
 const SYSTEM_PREFIX = 'system/';
@@ -8,13 +8,16 @@ const VERSIONS = 'system/versions.yaml';
 const HACS = 'system/hacs.yaml';
 const POLL_MS = 10_000;
 const WAIT_MS = 180_000;
+const CORE_WAIT_MS = 20 * 60_000;
+const APP_WAIT_MS = 10 * 60_000;
+const CORE_START_MINUTES = 20;
 
 const isSystemPath = (path) => typeof path === 'string' && path.startsWith(SYSTEM_PREFIX);
 const nonEmpty = (v) => typeof v === 'string' && v !== '';
 const byCode = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const byKindId = (a, b) => byCode(a.kind, b.kind) || byCode(a.id, b.id);
 
-export function makeSystemApplier({ supervisor, fs, recordFile, sleep = async () => {}, log = () => {} }) {
+export function makeSystemApplier({ supervisor, fs, recordFile, sleep = async () => {}, mono = null, log = () => {} }) {
   // The apps covered by the backup taken for this deploy; apply writes no other app.
   let backedUp = null;
 
@@ -114,9 +117,8 @@ export function makeSystemApplier({ supervisor, fs, recordFile, sleep = async ()
     if (plan.notLive.length > 0) {
       return { problems: plan.notLive.map((e) => `not live: ${e.kind} ${e.id}`) };
     }
-    // Only app version, options and boot are deployable so far. The Supervisor updates an app to its latest version only.
+    // Only app version, options, boot and Core version are deployable so far. The Supervisor updates an app to its latest version only.
     const problems = [];
-    if (plan.core !== null) problems.push('system change not enabled yet: core core');
     if (plan.os !== null) problems.push('system change not enabled yet: os os');
     for (const a of plan.apps) {
       if ('version' in a && a.version !== live.apps[a.slug].version_latest) problems.push('version not available: app ' + a.slug);
@@ -129,7 +131,7 @@ export function makeSystemApplier({ supervisor, fs, recordFile, sleep = async ()
   async function check(files) {
     const result = await evaluate(files);
     if (result.problems.length > 0) return fail(result.problems, 'system check failed');
-    if (result.plan.apps.length === 0) log('system check passed: nothing to change');
+    if (result.plan.apps.length === 0 && result.plan.core === null) log('system check passed: nothing to change');
     return result;
   }
 
@@ -140,7 +142,7 @@ export function makeSystemApplier({ supervisor, fs, recordFile, sleep = async ()
     const system = onlySystem(files);
     if (await unchanged(system, removed)) return point;
     const result = await evaluate(system);
-    if (result.problems.length > 0 || result.plan.apps.length === 0) return point;
+    if (result.problems.length > 0 || (result.plan.apps.length === 0 && result.plan.core === null)) return point;
     const apps = result.plan.apps.map((a) => a.slug).sort(byCode);
     const homeassistant = result.plan.core !== null || result.plan.hacs.length > 0;
     const sha = meta?.sha;
@@ -170,6 +172,22 @@ export function makeSystemApplier({ supervisor, fs, recordFile, sleep = async ()
     }
   }
 
+  // After an update call with no answer: waits until `read` reports `want`, polling every 10 seconds until `limitMs`
+  // have passed since `start` (a `mono` reading taken before the update call; without a clock, the sleeps are counted).
+  async function waitVersion(read, want, limitMs, what, start) {
+    for (let slept = 0; ; slept += POLL_MS) {
+      let version;
+      try {
+        version = await read();
+      } catch {
+        version = undefined;
+      }
+      if (version === want) return;
+      if ((mono ? mono() - start : slept) >= limitMs) return fail([what], what);
+      await sleep(POLL_MS);
+    }
+  }
+
   async function apply(files, previous, removed) {
     const system = onlySystem(files);
     if (await unchanged(system, removed)) return;
@@ -182,7 +200,13 @@ export function makeSystemApplier({ supervisor, fs, recordFile, sleep = async ()
     for (const entry of [...plan.apps].sort((a, b) => byCode(a.slug, b.slug))) {
       const { slug } = entry;
       const wasStarted = live.apps[slug].state === 'started';
-      if ('version' in entry) await supervisor.updateApp(slug);
+      if ('version' in entry) {
+        const start = mono ? mono() : 0;
+        const sent = await supervisor.updateApp(slug);
+        if (sent?.answered === false) {
+          await waitVersion(async () => (await supervisor.appInfo(slug)).version, live.apps[slug].version_latest, APP_WAIT_MS, 'app not updated: ' + slug, start);
+        }
+      }
       if (entry.options !== undefined) {
         await supervisor.setAppOptions(slug, declared.apps[slug].options);
         if (wasStarted) {
@@ -194,10 +218,34 @@ export function makeSystemApplier({ supervisor, fs, recordFile, sleep = async ()
       if (wasStarted) mustBeBack.push(slug);
     }
     await waitStarted(mustBeBack);
+    if (plan.core !== null) {
+      const want = declared.core;
+      const start = mono ? mono() : 0;
+      const sent = await supervisor.updateCore(want);
+      if (sent?.answered === false) {
+        await waitVersion(async () => (await supervisor.coreInfo()).version, want, CORE_WAIT_MS, 'core not updated', start);
+      }
+    }
     const record = await readRecord();
     Object.assign(record, system);
     for (const path of removed || []) if (isSystemPath(path)) delete record[path];
     await writeRecord(record);
+  }
+
+  // The start window for this deploy: longer when Core is to be updated. Reads live Core itself and never throws.
+  async function startMinutes(files, settings) {
+    const fallback = settings.start_minutes;
+    try {
+      const system = onlySystem(files);
+      if (await unchanged(system, [])) return fallback;
+      const declared = parseSystem({ versions: system[VERSIONS] ?? null, hacs: system[HACS] ?? null });
+      if (declared.core == null) return fallback;
+      const live = (await supervisor.coreInfo()).version;
+      if (!nonEmpty(live) || live === declared.core) return fallback;
+      return Math.max(CORE_START_MINUTES, fallback);
+    } catch {
+      return fallback;
+    }
   }
 
   async function restore(point) {
@@ -223,5 +271,5 @@ export function makeSystemApplier({ supervisor, fs, recordFile, sleep = async ()
     return result;
   }
 
-  return { snapshot, precheck, apply, restore, readLive: readLivePaths };
+  return { snapshot, precheck, apply, startMinutes, restore, readLive: readLivePaths };
 }

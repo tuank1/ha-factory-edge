@@ -88,6 +88,13 @@ export function makeLayeredApplier({ files: layer1, state: layer2, system: layer
     if (first) throw first;
   }
 
+  // The layer that owns system/ paths may widen the start window for a deploy that needs it.
+  async function startMinutes(files, settings) {
+    const { f } = route(files);
+    if (!f.hasSystem) return settings.start_minutes;
+    return layer3.startMinutes(f.system, settings);
+  }
+
   async function readLive(paths, declared) {
     const { state, system, other } = splitPaths(paths);
     const result = await layer1.readLive(other);
@@ -96,5 +103,5 @@ export function makeLayeredApplier({ files: layer1, state: layer2, system: layer
     return result;
   }
 
-  return { snapshot, precheck, apply, restore, readLive };
+  return { snapshot, precheck, apply, restore, readLive, ...(typeof layer3?.startMinutes === 'function' ? { startMinutes } : {}) };
 }

@@ -12,7 +12,7 @@ export function makeSupervisor({ token, fetch, log = () => {} }) {
   const scrub = (text) => String(text).split(token).join('[redacted]');
   const say = (line) => log(scrub(line));
 
-  async function call(method, path, body = {}) {
+  async function call(method, path, body = {}, unanswered = 'unreachable') {
     let res;
     try {
       res = await fetch(BASE + path, {
@@ -21,8 +21,8 @@ export function makeSupervisor({ token, fetch, log = () => {} }) {
         ...(method === 'POST' ? { body: JSON.stringify(body) } : {}),
       });
     } catch {
-      say(`supervisor ${method} ${path} unreachable`);
-      throw new Error(`supervisor ${method} ${path} unreachable`);
+      say(`supervisor ${method} ${path} ${unanswered}`);
+      throw new Error(`supervisor ${method} ${path} ${unanswered}`);
     }
     say(`supervisor ${method} ${path} ${res.status}`);
     return res;
@@ -41,6 +41,18 @@ export function makeSupervisor({ token, fetch, log = () => {} }) {
     const res = await call('POST', path, body);
     if (!res.ok) throw fail('POST', path, res);
     return res;
+  }
+
+  // An update can outlast fetch's own timeout, so a thrown fetch is "no answer", not a failure. Any status is still checked.
+  async function postUpdate(path, body) {
+    let res;
+    try {
+      res = await call('POST', path, body, 'no answer');
+    } catch {
+      return { answered: false };
+    }
+    if (!res.ok) throw fail('POST', path, res);
+    return { answered: true };
   }
 
   const checkSlug = (slug) => {
@@ -121,8 +133,11 @@ export function makeSupervisor({ token, fetch, log = () => {} }) {
       await post(`/backups/${slug}/restore/partial`, { addons: sortedSlugs(apps), homeassistant: homeassistant === true });
     },
 
-    async updateApp(slug) {
-      await post(`/addons/${checkSlug(slug)}/update`);
+    updateApp: (slug) => postUpdate(`/addons/${checkSlug(slug)}/update`, {}),
+
+    updateCore(version) {
+      if (typeof version !== 'string' || version === '') throw new Error('invalid core version');
+      return postUpdate('/core/update', { version });
     },
 
     async restartApp(slug) {

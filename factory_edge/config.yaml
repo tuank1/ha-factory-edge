@@ -1,6 +1,6 @@
 name: Factory edge deployer
 slug: factory_edge
-version: "0.1.17"
+version: "0.1.18"
 description: Deploys approved Home Assistant config from GitHub Deployments, watches health and rolls back.
 arch:
   - aarch64

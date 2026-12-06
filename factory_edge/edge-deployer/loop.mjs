@@ -233,6 +233,18 @@ export function makeEdgeDeployer({ settings, gh, applier, probe, fs, stateFile, 
     state.inFlight = { id, sha, to };
     await save();
 
+    let startMinutes = settings.start_minutes;
+    if (typeof applier.startMinutes === 'function') {
+      let asked;
+      try {
+        asked = await applier.startMinutes(files, settings);
+      } catch {
+        asked = undefined;
+      }
+      if (typeof asked === 'number' && Number.isFinite(asked) && asked > 0) startMinutes = asked;
+      else log('start window invalid, using start_minutes');
+    }
+
     try {
       await applier.precheck(files, removed);
     } catch (err) {
@@ -269,7 +281,7 @@ export function makeEdgeDeployer({ settings, gh, applier, probe, fs, stateFile, 
       }
     };
     const interval = settings.probe_seconds * 1000;
-    const deadline = clock.mono() + settings.start_minutes * MIN;
+    const deadline = clock.mono() + startMinutes * MIN;
     while ((await sample()) !== 'healthy') {
       const left = deadline - clock.mono();
       if (left <= 0) {
