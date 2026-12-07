@@ -124,10 +124,18 @@ export function makeStateApplier({ kinds, fs, recordFile, log = () => {} }) {
   async function restore(point) {
     const keys = point.keys.filter((k) => Object.hasOwn(point.live, k.key));
     const unset = point.keys.filter((k) => !Object.hasOwn(point.live, k.key));
-    const current = await kinds.readLive([...keys, ...unset]);
+    const current = await kinds.readLive(keys);
+    let seen = {};
+    if (unset.length > 0) {
+      try {
+        seen = await kinds.readLive(unset);
+      } catch {
+        log('state restore could not check fields it cannot unset');
+      }
+    }
     // Layer 2 only updates, so a field that was absent at snapshot cannot be unset; say so, never the value.
     for (const k of unset) {
-      if (current[k.key] !== undefined) log('state restore cannot unset ' + k.kind + ' ' + k.id + ' ' + k.field);
+      if (seen[k.key] !== undefined) log('state restore cannot unset ' + k.kind + ' ' + k.id + ' ' + k.field);
     }
     const back = keys
       .filter((k) => !sameValue(current[k.key], point.live[k.key]))

@@ -21,6 +21,8 @@ const byKindId = (a, b) => byCode(a.kind, b.kind) || byCode(a.id, b.id);
 export function makeSystemApplier({ supervisor, fs, recordFile, marketplace, sleep = async () => {}, mono = null, log = () => {} }) {
   // The apps covered by the backup taken for this deploy; apply writes no other app.
   let backedUp = null;
+  // Whether startMinutes returned the longer Core window (true) or the fallback (false) for this deploy; null when it did not run.
+  let longWindow = null;
 
   function onlySystem(files) {
     const out = {};
@@ -157,6 +159,7 @@ export function makeSystemApplier({ supervisor, fs, recordFile, marketplace, sle
 
   async function snapshot(files, removed, meta) {
     backedUp = null;
+    longWindow = null;
     const record = await readRecord();
     const point = { record, backup: null };
     const system = onlySystem(files);
@@ -176,7 +179,8 @@ export function makeSystemApplier({ supervisor, fs, recordFile, marketplace, sle
   async function precheck(files, removed) {
     const system = onlySystem(files);
     if (await unchanged(system, removed)) return;
-    await check(system);
+    const result = await check(system);
+    if (longWindow === false && result.plan.core !== null) throw new Error('core update needs the longer start window');
   }
 
   // Waits until every app in `slugs` reports started: polls every 10 seconds, for up to 3 minutes.
@@ -275,6 +279,7 @@ export function makeSystemApplier({ supervisor, fs, recordFile, marketplace, sle
   // The start window for this deploy: longer when Core is to be updated. Reads live Core itself and never throws.
   async function startMinutes(files, settings) {
     const fallback = settings.start_minutes;
+    longWindow = false;
     try {
       const system = onlySystem(files);
       if (await unchanged(system, [])) return fallback;
@@ -282,6 +287,7 @@ export function makeSystemApplier({ supervisor, fs, recordFile, marketplace, sle
       if (declared.core == null) return fallback;
       const live = (await supervisor.coreInfo()).version;
       if (!nonEmpty(live) || live === declared.core) return fallback;
+      longWindow = true;
       return Math.max(CORE_START_MINUTES, fallback);
     } catch {
       return fallback;

@@ -6,7 +6,7 @@ export function makeHaWs({ WebSocket, token, url = 'ws://supervisor/core/websock
   if (typeof token !== 'string' || token === '') throw new Error('ha ws token is required');
 
   const say = (line) => log(String(line).split(token).join('[redacted]'));
-  const fail = (message, code) => Object.assign(new Error(message), { code });
+  const fail = (message, code, fromHa = false) => Object.assign(new Error(message), fromHa ? { code, fromHa: true } : { code });
 
   let conn = null;
   let chain = Promise.resolve();
@@ -72,9 +72,9 @@ export function makeHaWs({ WebSocket, token, url = 'ws://supervisor/core/websock
         }
         fn(value);
       };
-      const failCall = (code, drop) => {
+      const failCall = (code, drop, fromHa = false) => {
         say(`ha ws ${type} failed: ${code}`);
-        settle(reject, fail(`ha ws ${type} failed: ${code}`, code), drop);
+        settle(reject, fail(`ha ws ${type} failed: ${code}`, code, fromHa), drop);
       };
 
       timer = setTimeout(() => failCall('timeout', true), timeoutMs);
@@ -89,10 +89,10 @@ export function makeHaWs({ WebSocket, token, url = 'ws://supervisor/core/websock
               settle(resolve, msg.result);
             } else {
               const code = typeof msg.error?.code === 'string' ? msg.error.code : 'unknown';
-              failCall(code, false);
+              failCall(code, false, true);
             }
           };
-          c.sock.send(JSON.stringify({ id, type, ...fields }));
+          c.sock.send(JSON.stringify({ ...fields, id, type }));
         };
         c.onDead = () => failCall('closed', false);
         c.onAuthFail = () => {

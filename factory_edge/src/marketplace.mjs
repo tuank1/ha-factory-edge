@@ -19,7 +19,7 @@ export function makeMarketplace({ ws, log = () => {} }) {
       try {
         await ws.call('marketplace/repository/install', { repository: id, version });
       } catch (err) {
-        if (err?.code === 'timeout' || err?.code === 'closed') {
+        if ((err?.code === 'timeout' || err?.code === 'closed') && err?.fromHa !== true) {
           log('marketplace install no answer: ' + id);
           return { answered: false };
         }
