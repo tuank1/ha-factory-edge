@@ -160,7 +160,18 @@ export function makeStateApplier({ kinds, fs, recordFile, log = () => {} }) {
         result[path] = JSON.stringify({ unreadable: true });
         continue;
       }
-      const live = await kinds.readLive(parsed.keys);
+      let live;
+      try {
+        live = await kinds.readLive(parsed.keys);
+      } catch (err) {
+        // Pre-deploy read only: a no-answer error for a file unchanged since its last apply is not drift.
+        const noAnswer = (err?.code === 'timeout' || err?.code === 'closed') && err?.fromHa !== true;
+        if (!noAnswer || declared === null || typeof declared !== 'object') throw err;
+        if (!Object.hasOwn(record, path) || declared[path] !== record[path]) throw err;
+        log('state drift read had no answer, unchanged since last apply: ' + path);
+        result[path] = text;
+        continue;
+      }
       if (changedKeys(parsed.keys, live).length === 0) {
         drifted.delete(path);
         result[path] = text;
