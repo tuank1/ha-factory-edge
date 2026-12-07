@@ -51,6 +51,7 @@ export function makeEdgeDeployer({ settings, gh, applier, probe, fs, stateFile, 
       return;
     }
     const description = formatStatus({ project: settings.project, env: settings.env, ...fields });
+    log('status: ' + description);
     state.outbox.push({ id, state: githubState(fields.status), description });
     await save();
     await flush();

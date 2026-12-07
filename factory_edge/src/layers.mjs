@@ -32,9 +32,17 @@ export function makeLayeredApplier({ files: layer1, state: layer2, system: layer
     return { f, p, r, involved: f.hasState || r.state.length > 0, systemInvolved: f.hasSystem || r.system.length > 0 };
   }
 
+  // Layer 2 runs when a state/ path is involved, unless it can say none of them changed since it last applied.
+  async function runsState(f, r, involved) {
+    if (!involved) return false;
+    if (typeof layer2.unchanged === 'function' && (await layer2.unchanged(f.state, r.state))) return false;
+    return true;
+  }
+
   async function snapshot(files, removed, meta) {
-    const { f, r, involved, systemInvolved } = route(files, undefined, removed);
+    const { f, r, involved: routed, systemInvolved } = route(files, undefined, removed);
     const one = await layer1.snapshot(f.other, r.other);
+    const involved = await runsState(f, r, routed);
     const two = involved ? await layer2.snapshot(f.state, r.state) : null;
     if (layer3 === undefined) return { files: one, state: two };
     const three = systemInvolved ? await layer3.snapshot(f.system, r.system, { sha: meta?.sha }) : null;
@@ -43,16 +51,18 @@ export function makeLayeredApplier({ files: layer1, state: layer2, system: layer
 
   // Layers 3 and 2 first: their checks make no writes, while layer 1's precheck leaves new files live when it passes.
   async function precheck(files, removed) {
-    const { f, r, involved, systemInvolved } = route(files, undefined, removed);
+    const { f, r, involved: routed, systemInvolved } = route(files, undefined, removed);
     if (systemInvolved) await layer3.precheck(f.system, r.system);
+    const involved = await runsState(f, r, routed);
     if (involved) await layer2.precheck(f.state, r.state);
     await layer1.precheck(f.other, r.other);
   }
 
   // Layers 3 and 2 first, so helpers exist before automations reload.
   async function apply(files, previous, removed) {
-    const { f, p, r, involved, systemInvolved } = route(files, previous, removed);
+    const { f, p, r, involved: routed, systemInvolved } = route(files, previous, removed);
     if (systemInvolved) await layer3.apply(f.system, p.system, r.system);
+    const involved = await runsState(f, r, routed);
     if (involved) await layer2.apply(f.state, p.state, r.state);
     await layer1.apply(f.other, p.other, r.other);
   }

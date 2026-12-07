@@ -23,6 +23,9 @@ function canonical(value) {
 }
 
 export function makeStateApplier({ kinds, fs, recordFile, log = () => {} }) {
+  // state/ paths whose live values differed from the record at the last readLive; memory only.
+  const drifted = new Set();
+
   function onlyState(files) {
     const out = {};
     for (const path of Object.keys(files || {})) {
@@ -114,6 +117,7 @@ export function makeStateApplier({ kinds, fs, recordFile, log = () => {} }) {
       else log('state applier ignores a path outside state/: ' + path);
     }
     await writeRecord(record);
+    for (const path of Object.keys(stateFiles)) drifted.delete(path);
     log('state apply wrote ' + changed.length + ' of ' + keys.length + ' keys');
   }
 
@@ -150,8 +154,10 @@ export function makeStateApplier({ kinds, fs, recordFile, log = () => {} }) {
       }
       const live = await kinds.readLive(parsed.keys);
       if (changedKeys(parsed.keys, live).length === 0) {
+        drifted.delete(path);
         result[path] = text;
       } else {
+        drifted.add(path);
         const values = {};
         for (const k of [...parsed.keys].sort((a, b) => byKey(a.key, b.key))) values[k.key] = live[k.key];
         result[path] = JSON.stringify(canonical(values));
@@ -160,5 +166,18 @@ export function makeStateApplier({ kinds, fs, recordFile, log = () => {} }) {
     return result;
   }
 
-  return { snapshot, precheck, apply, restore, readLive };
+  // True when no state/ file was added, changed or removed since it last applied: the same rule as layer 3.
+  // Reads the record only, never the websocket. A path whose live value drifted counts as changed.
+  async function unchanged(files, removed) {
+    const record = await readRecord();
+    if ((removed || []).some(isStatePath)) return false;
+    for (const path of Object.keys(files || {})) {
+      if (!isStatePath(path)) continue;
+      if (drifted.has(path)) return false;
+      if (!Object.hasOwn(record, path) || record[path] !== files[path]) return false;
+    }
+    return true;
+  }
+
+  return { snapshot, precheck, apply, restore, readLive, unchanged };
 }
