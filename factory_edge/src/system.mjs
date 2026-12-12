@@ -78,6 +78,33 @@ const byCode = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const byKindId = (a, b) => byCode(a.kind, b.kind) || byCode(a.id, b.id);
 const isDeployer = (slug) => slug === 'factory_edge' || slug.endsWith('_factory_edge');
 
+// Orders two dotted version strings. A missing part is 0. A part is a leading number plus a rest; a part with no rest sorts after one with a rest (0b1 < 0).
+const splitPart = (part) => {
+  const m = /^(\d*)([\s\S]*)$/.exec(part);
+  return { num: m[1] === '' ? 0 : Number(m[1]), rest: m[2] };
+};
+const compareRest = (a, b) => {
+  const [, la, na] = /^(\D*)(\d*)/.exec(a);
+  const [, lb, nb] = /^(\D*)(\d*)/.exec(b);
+  if (la !== lb) return la < lb ? -1 : 1;
+  return Number(na === '' ? 0 : na) - Number(nb === '' ? 0 : nb);
+};
+export function compareVersions(a, b) {
+  const pa = String(a).split('.');
+  const pb = String(b).split('.');
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = splitPart(pa[i] ?? '0');
+    const y = splitPart(pb[i] ?? '0');
+    if (x.num !== y.num) return x.num < y.num ? -1 : 1;
+    if (x.rest === y.rest) continue;
+    if (x.rest === '') return 1;
+    if (y.rest === '') return -1;
+    const c = compareRest(x.rest, y.rest);
+    if (c !== 0) return c;
+  }
+  return 0;
+}
+
 export function diffSystem(declared, live) {
   const plan = {
     core: declared.core != null && declared.core !== live.core ? declared.core : null,

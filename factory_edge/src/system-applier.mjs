@@ -1,7 +1,7 @@
 // Layer 3 applier: the same five methods as the other appliers, for declared system state (system/ files).
 // App versions (to the store's latest only), options and boot are deployed behind a partial backup that is restored
 // on failure. Marketplace (HACS) versions are installed after the apps, then Core versions. OS differences are still refused. Apps are never installed or uninstalled. Nothing is ever removed. Logs and errors name kinds and ids, never a declared or live value.
-import { diffSystem, parseSystem } from './system.mjs';
+import { compareVersions, diffSystem, parseSystem } from './system.mjs';
 
 const SYSTEM_PREFIX = 'system/';
 const VERSIONS = 'system/versions.yaml';
@@ -132,9 +132,17 @@ export function makeSystemApplier({ supervisor, fs, recordFile, marketplace, sle
     }
     // Only app version, options, boot, Core version and Marketplace (HACS) versions are deployable so far. The Supervisor updates an app to its latest version only.
     const problems = [];
+    if (plan.core !== null && compareVersions(plan.core, live.core) < 0) problems.push('system change refused: core downgrade');
+    const downgraded = new Set();
+    for (const a of plan.apps.slice().sort((x, y) => byCode(x.slug, y.slug))) {
+      if ('version' in a && compareVersions(a.version, live.apps[a.slug].version) < 0) {
+        downgraded.add(a.slug);
+        problems.push('system change refused: app downgrade ' + a.slug);
+      }
+    }
     if (plan.os !== null) problems.push('system change not enabled yet: os os');
     for (const a of plan.apps) {
-      if ('version' in a && a.version !== live.apps[a.slug].version_latest) problems.push('version not available: app ' + a.slug);
+      if ('version' in a && !downgraded.has(a.slug) && a.version !== live.apps[a.slug].version_latest) problems.push('version not available: app ' + a.slug);
     }
     if (plan.hacs.length > 0) {
       let accepted = false;
