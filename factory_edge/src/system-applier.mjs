@@ -310,7 +310,31 @@ export function makeSystemApplier({ supervisor, fs, recordFile, marketplace, sle
     }
   }
 
-  // The last deployed text, else the declared one: this layer has no live copy of a file to compare.
+  // The hourly drift read (no declared map): the recorded versions text with `core` swapped for the live Core when they differ.
+  async function coreDriftText(text) {
+    let parsed;
+    try {
+      parsed = parseSystem({ versions: text, hacs: null });
+    } catch {
+      return text;
+    }
+    if (parsed.core == null) return text;
+    let live;
+    try {
+      live = (await supervisor.coreInfo())?.version;
+    } catch {
+      live = undefined;
+    }
+    if (!nonEmpty(live)) {
+      log('system drift read had no answer: core');
+      return text;
+    }
+    if (live === parsed.core) return text;
+    return JSON.stringify({ ...JSON.parse(text), core: live });
+  }
+
+  // The last deployed text, else the declared one: this layer has no live copy of a file to compare. The hourly read
+  // (no declared map) also compares the declared Core with live Core.
   async function readLivePaths(paths, declared) {
     const record = await readRecord();
     const result = {};
@@ -320,7 +344,8 @@ export function makeSystemApplier({ supervisor, fs, recordFile, marketplace, sle
         continue;
       }
       const text = Object.hasOwn(record, path) ? record[path] : declared?.[path];
-      if (typeof text === 'string') result[path] = text;
+      if (typeof text !== 'string') continue;
+      result[path] = declared == null && path === VERSIONS && Object.hasOwn(record, path) ? await coreDriftText(text) : text;
     }
     return result;
   }
