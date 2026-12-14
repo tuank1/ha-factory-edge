@@ -30,6 +30,8 @@ const realClock = {
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 };
 
+export const timestampedLog = (write, now) => (line) => write(now().toISOString() + ' ' + String(line));
+
 const list = (v) => (Array.isArray(v) ? v : []);
 
 function settingsFrom(options) {
@@ -105,7 +107,7 @@ export function buildDeployer({ options, env, fetch, fs, clock, WebSocket, log =
 }
 
 async function run() {
-  const log = (line) => console.log(String(line));
+  const log = timestampedLog((s) => console.log(s), realClock.now);
   if (!nodeSupported(process.versions.node)) {
     log(`Node 22 or newer is required, found ${process.versions.node}`);
     process.exit(1);
