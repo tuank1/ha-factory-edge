@@ -186,8 +186,13 @@ export function makeEdgeDeployer({ settings, gh, applier, probe, fs, stateFile, 
 
     let files;
     let live;
+    let modes;
     try {
       files = Object.fromEntries(Object.entries(await gh.fetchFiles(sha, managed)).filter(([p]) => managed(p)));
+      if (typeof gh.fileModes === 'function') {
+        const all = await gh.fileModes(sha);
+        modes = Object.fromEntries(Object.entries(all ?? {}).filter(([p, m]) => Object.hasOwn(files, p) && (m === '100755' || m === '100644')));
+      }
     } catch (err) {
       return fail('fetch failed', err);
     }
@@ -226,7 +231,7 @@ export function makeEdgeDeployer({ settings, gh, applier, probe, fs, stateFile, 
     const to = { point: null, sha: state.current, manifest: state.manifest };
     if ('currentId' in state) to.currentId = state.currentId;
     try {
-      to.point = await applier.snapshot(files, removed, { sha });
+      to.point = await applier.snapshot(files, removed, modes ? { sha, modes } : { sha });
     } catch (err) {
       return fail('snapshot failed', err);
     }

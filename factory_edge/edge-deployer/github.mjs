@@ -14,6 +14,8 @@ export function makeEdgeGitHub({ token, repo, fetch, branch = 'main', sleep = (m
     return text.replace(/\b(?:gh[a-z]_|github_pat_|lin_)\w+/g, '[redacted]').slice(0, 200);
   };
   const etags = new Map();
+  // Modes of the files the most recent fetchFiles call fetched, for that sha only.
+  let lastModes = { sha: null, modes: {} };
 
   async function request(method, url, { headers = {}, body, allow = [] } = {}) {
     let res;
@@ -58,6 +60,7 @@ export function makeEdgeGitHub({ token, repo, fetch, branch = 'main', sleep = (m
       // A partial tree would read as missing files, so it is an error.
       if (truncated || !Array.isArray(tree)) throw new Error('GitHub tree is truncated or malformed');
       const files = {};
+      const modes = {};
       let first = true;
       for (const entry of tree) {
         if (entry?.type !== 'blob') continue;
@@ -70,9 +73,14 @@ export function makeEdgeGitHub({ token, repo, fetch, branch = 'main', sleep = (m
         first = false;
         const url = `${RAW}/${repo}/${encodeURIComponent(sha)}/${entry.path.split('/').map(encodeURIComponent).join('/')}`;
         files[entry.path] = await (await request('GET', url, { headers: { Accept: 'application/vnd.github.raw' } })).text();
+        if (entry.mode === '100755' || entry.mode === '100644') modes[entry.path] = entry.mode;
       }
+      lastModes = { sha, modes };
       return files;
     },
+
+    // No network: the modes recorded by the last fetchFiles call, only if it was for this sha.
+    fileModes: async (sha) => (lastModes.sha === sha ? { ...lastModes.modes } : {}),
 
     async postStatus(id, { state, description }) {
       if (!Number.isInteger(id)) throw new Error('deployment id must be a whole number');
