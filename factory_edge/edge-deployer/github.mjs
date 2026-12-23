@@ -1,4 +1,4 @@
-// Edge deployer GitHub client: reads, plus Deployment statuses. Nothing else is called.
+// Edge deployer GitHub client: reads, Deployment statuses, and creating Deployments (used for deployer update reports). Nothing else is called.
 // The token comes from the caller. Error text is redacted before it leaves this module.
 const API = 'https://api.github.com';
 const RAW = 'https://raw.githubusercontent.com';
@@ -81,6 +81,14 @@ export function makeEdgeGitHub({ token, repo, fetch, branch = 'main', sleep = (m
 
     // No network: the modes recorded by the last fetchFiles call, only if it was for this sha.
     fileModes: async (sha) => (lastModes.sha === sha ? { ...lastModes.modes } : {}),
+
+    async createDeployment(body) {
+      const res = await request('POST', `${API}/repos/${repo}/deployments`, {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      return res.json();
+    },
 
     async postStatus(id, { state, description }) {
       if (!Number.isInteger(id)) throw new Error('deployment id must be a whole number');
