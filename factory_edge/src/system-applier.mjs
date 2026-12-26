@@ -18,6 +18,20 @@ const nonEmpty = (v) => typeof v === 'string' && v !== '';
 const byCode = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const byKindId = (a, b) => byCode(a.kind, b.kind) || byCode(a.id, b.id);
 
+const isDigit = (c) => c >= '0' && c <= '9';
+// The version without its leading v when it is an optional v, a digit, then only digits and dots; else null.
+const plainVersion = (version) => {
+  if (typeof version !== 'string') return null;
+  const bare = version.startsWith('v') ? version.slice(1) : version;
+  return isDigit(bare.charAt(0)) && [...bare].every((c) => c === '.' || isDigit(c)) ? bare : null;
+};
+// True only when both versions are plain and `want` is lower. Commit ids and suffixed versions are never a downgrade.
+const isHacsDowngrade = (want, have) => {
+  const a = plainVersion(want);
+  const b = plainVersion(have);
+  return a !== null && b !== null && compareVersions(a, b) < 0;
+};
+
 export function makeSystemApplier({ supervisor, fs, recordFile, marketplace, sleep = async () => {}, mono = null, log = () => {} }) {
   // The apps covered by the backup taken for this deploy; apply writes no other app.
   let backedUp = null;
@@ -140,6 +154,9 @@ export function makeSystemApplier({ supervisor, fs, recordFile, marketplace, sle
         problems.push('system change refused: app downgrade ' + a.slug);
       }
     }
+    for (const h of plan.hacs) {
+      if (isHacsDowngrade(h.version, live.hacs[h.repo])) problems.push('system change refused: hacs downgrade ' + h.repo);
+    }
     if (plan.os !== null) problems.push('system change not enabled yet: os os');
     for (const a of plan.apps) {
       if ('version' in a && !downgraded.has(a.slug) && a.version !== live.apps[a.slug].version_latest) problems.push('version not available: app ' + a.slug);
@@ -151,7 +168,10 @@ export function makeSystemApplier({ supervisor, fs, recordFile, marketplace, sle
       } catch {
         accepted = false;
       }
-      if (!accepted) problems.push('hacs needs the Marketplace warning accepted');
+      if (!accepted) {
+        problems.push('hacs needs the Marketplace warning accepted');
+        for (const h of plan.hacs) problems.push('hacs version differs from live: ' + h.repo);
+      }
     }
     if (problems.length > 0) return { problems };
     return { problems: [], declared, live, plan };
@@ -333,8 +353,32 @@ export function makeSystemApplier({ supervisor, fs, recordFile, marketplace, sle
     return JSON.stringify({ ...JSON.parse(text), core: live });
   }
 
+  // The hourly drift read: the recorded hacs text with each declared version swapped for the live one when they differ.
+  async function hacsDriftText(text) {
+    let components;
+    try {
+      components = parseSystem({ versions: null, hacs: text }).hacs;
+    } catch {
+      return text;
+    }
+    if (Object.keys(components).length === 0) return text;
+    const moved = {};
+    try {
+      for (const row of await marketplace.list()) {
+        const repo = row.full_name;
+        const live = row.installed_version;
+        if (Object.hasOwn(components, repo) && nonEmpty(live) && live !== components[repo]) moved[repo] = live;
+      }
+    } catch {
+      log('system drift read had no answer: hacs');
+      return text;
+    }
+    if (Object.keys(moved).length === 0) return text;
+    return JSON.stringify({ ...JSON.parse(text), components: { ...components, ...moved } });
+  }
+
   // The last deployed text, else the declared one: this layer has no live copy of a file to compare. The hourly read
-  // (no declared map) also compares the declared Core with live Core.
+  // (no declared map) also compares the declared Core and Marketplace versions with the live ones.
   async function readLivePaths(paths, declared) {
     const record = await readRecord();
     const result = {};
@@ -345,7 +389,10 @@ export function makeSystemApplier({ supervisor, fs, recordFile, marketplace, sle
       }
       const text = Object.hasOwn(record, path) ? record[path] : declared?.[path];
       if (typeof text !== 'string') continue;
-      result[path] = declared == null && path === VERSIONS && Object.hasOwn(record, path) ? await coreDriftText(text) : text;
+      const hourly = declared == null && Object.hasOwn(record, path);
+      if (hourly && path === VERSIONS) result[path] = await coreDriftText(text);
+      else if (hourly && path === HACS) result[path] = await hacsDriftText(text);
+      else result[path] = text;
     }
     return result;
   }
