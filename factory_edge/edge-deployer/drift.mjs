@@ -46,3 +46,12 @@ export function diffManifest(stored, live) {
   }
   return { changed: changed.sort(byString), missing: missing.sort(byString), added: [] };
 }
+
+// True when every drifted file is present live and already equals the target, so a deploy would not overwrite a
+// hand edit. state/ and system/ never count: their appliers can report equal text while live differs.
+export function driftMatchesTarget({ diff, live, target }) {
+  if (diff.missing.length > 0) return false;
+  return diff.changed.every(
+    (p) => !p.startsWith('state/') && !p.startsWith('system/') && Object.hasOwn(target, p) && live[p] === target[p],
+  );
+}

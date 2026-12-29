@@ -1,7 +1,7 @@
 // Edge deployer main loop: poll, check the pointer, deploy through an applier, prove health, watch, roll back
 // from local files, report each step as a Deployment status. Every outside-world call is injected.
 import { checkPointer } from './pointer.mjs';
-import { buildManifest, diffManifest, isFolderManaged, isManaged } from './drift.mjs';
+import { buildManifest, diffManifest, driftMatchesTarget, isFolderManaged, isManaged } from './drift.mjs';
 import { readProbe } from './probe.mjs';
 import { validateSettings } from './settings.mjs';
 import { freshState, readState, writeState } from './state.mjs';
@@ -210,12 +210,21 @@ export function makeEdgeDeployer({ settings, gh, applier, probe, fs, stateFile, 
     } catch (err) {
       return fail('reading live files failed', err);
     }
-    const d = diffManifest(known, buildManifest({ files: live, settings }));
+    const liveManifest = buildManifest({ files: live, settings });
+    const d = diffManifest(known, liveManifest);
     const drifted = [...d.changed, ...d.missing];
     if (drifted.length > 0 && kind !== 'accept_drift') {
-      log(`drift in: ${drifted.join(', ')}`);
-      await say(id, { sha: s7, status: 'drift' });
-      return null;
+      // A promote carries on when the hand edits are already the version being promoted.
+      const matching =
+        kind === 'promote' &&
+        Boolean(state.manifest) &&
+        driftMatchesTarget({ diff: d, live: liveManifest, target: buildManifest({ files, settings }) });
+      if (!matching) {
+        log(`drift in: ${drifted.join(', ')}`);
+        await say(id, { sha: s7, status: 'drift' });
+        return null;
+      }
+      log(`drift matches target, continuing: ${d.changed.join(', ')}`);
     }
 
     // Files the last deploy put live that the new sha no longer has. Only folder-managed ones are deleted.
